@@ -1,4 +1,59 @@
-import jsonLogic, { AdditionalOperation, RulesLogic } from 'json-logic-js';
+import type { ExtendedOperations } from '@novu/js';
+import jsonLogic, { AdditionalOperation, AllReservedOperationsInterface, RulesLogic } from 'json-logic-js';
+
+export type { ExtendedOperations };
+
+type RuleAnnotations<T> = { id?: string; rule: T };
+
+type AnnotatableOrAnnotated<AddOps extends AdditionalOperation = never> =
+  | AnnotatableRulesLogic<AddOps>
+  | RuleAnnotations<AnnotatableRulesLogic<AddOps>>;
+
+type IsAny<T> = 0 extends 1 & T ? true : false;
+
+type DeepAnnotatable<T, AddOps extends AdditionalOperation = never> = IsAny<T> extends true
+  ? AnnotatableOrAnnotated<AddOps>
+  : T extends RulesLogic<AddOps>
+    ? AnnotatableOrAnnotated<AddOps>
+    : T extends Array<infer U>
+      ? Array<DeepAnnotatable<U, AddOps>>
+      : T extends readonly [infer A, infer B, infer C]
+        ? [DeepAnnotatable<A, AddOps>, DeepAnnotatable<B, AddOps>, DeepAnnotatable<C, AddOps>]
+        : T extends readonly [infer A, infer B]
+          ? [DeepAnnotatable<A, AddOps>, DeepAnnotatable<B, AddOps>]
+          : T extends readonly [infer A]
+            ? [DeepAnnotatable<A, AddOps>]
+            : T;
+
+type AnnotatableOpsInterface<AddOps extends AdditionalOperation = never> = {
+  [K in keyof AllReservedOperationsInterface<AddOps>]: DeepAnnotatable<
+    AllReservedOperationsInterface<AddOps>[K],
+    AddOps
+  >;
+};
+
+type AnnotatableOps<AddOps extends AdditionalOperation = never> = {
+  [K in keyof AnnotatableOpsInterface<AddOps>]: Pick<AnnotatableOpsInterface<AddOps>, K>;
+}[keyof AnnotatableOpsInterface<AddOps>];
+
+type TransformAddOps<T, AddOps extends AdditionalOperation = never> = T extends object
+  ? { [K in keyof T]: DeepAnnotatable<T[K], AddOps> }
+  : T;
+
+type AnnotatableRulesLogic<AddOps extends AdditionalOperation = never> =
+  | boolean
+  | string
+  | number
+  | null
+  | AnnotatableOps<AddOps>
+  | TransformAddOps<AddOps, AddOps>;
+
+export type AnnotatedRule = RuleAnnotations<AnnotatableRulesLogic<ExtendedOperations>>;
+
+export type RuleIdentifier = {
+  id: string;
+  path: number[];
+};
 
 type RangeValidation =
   | {
@@ -375,11 +430,13 @@ const initializeCustomOperators = (): void => {
 initializeCustomOperators();
 
 export function evaluateRules(
-  rule: RulesLogic<AdditionalOperation>,
+  input: RulesLogic<ExtendedOperations> | AnnotatedRule,
   data: unknown,
   safe = false
 ): { result: boolean; error: string | undefined } {
   try {
+    const rule = extractRuleFromWrapped(input);
+
     return { result: jsonLogic.apply(rule, data), error: undefined };
   } catch (error) {
     if (safe) {
@@ -390,7 +447,7 @@ export function evaluateRules(
   }
 }
 
-export function isValidRule(rule: RulesLogic<AdditionalOperation>): boolean {
+export function isValidRule(rule: RulesLogic<ExtendedOperations>): boolean {
   try {
     return jsonLogic.is_logic(rule);
   } catch {
@@ -398,10 +455,11 @@ export function isValidRule(rule: RulesLogic<AdditionalOperation>): boolean {
   }
 }
 
-export function extractFieldsFromRules(rules: RulesLogic<AdditionalOperation>): string[] {
+export function extractFieldsFromRules(input: RulesLogic<ExtendedOperations> | AnnotatedRule): string[] {
   const variables = new Set<string>();
+  const rules = extractRuleFromWrapped(input);
 
-  const collectVariables = (node: RulesLogic<AdditionalOperation>) => {
+  const collectVariables = (node: RulesLogic<ExtendedOperations>) => {
     if (!node || typeof node !== 'object') {
       return;
     }
@@ -415,16 +473,16 @@ export function extractFieldsFromRules(rules: RulesLogic<AdditionalOperation>): 
       }
 
       if (Array.isArray(value)) {
-        value.forEach((item) => {
+        for (const item of value) {
           if (typeof item === 'object') {
             collectVariables(item);
           }
-        });
+        }
         continue;
       }
 
       if (typeof value === 'object') {
-        collectVariables(value as RulesLogic<AdditionalOperation>);
+        collectVariables(value as RulesLogic<ExtendedOperations>);
       }
     }
   };
@@ -432,4 +490,99 @@ export function extractFieldsFromRules(rules: RulesLogic<AdditionalOperation>): 
   collectVariables(rules);
 
   return Array.from(variables);
+}
+
+function isAnnotatedRule(rule: unknown): rule is AnnotatedRule {
+  if (!rule || typeof rule !== 'object') {
+    return false;
+  }
+
+  const obj = rule as Record<string, unknown>;
+
+  return 'rule' in obj && typeof obj.rule === 'object' && obj.rule !== null;
+}
+
+export function extractRuleFromWrapped(
+  input: RulesLogic<ExtendedOperations> | AnnotatedRule
+): RulesLogic<ExtendedOperations> {
+  if (!isAnnotatedRule(input)) {
+    return input;
+  }
+
+  const processNode = (node: unknown): unknown => {
+    if (!node || typeof node !== 'object') {
+      return node;
+    }
+
+    if (isAnnotatedRule(node)) {
+      return processNode(node.rule);
+    }
+
+    if (Array.isArray(node)) {
+      return node.map(processNode);
+    }
+
+    const result: Record<string, unknown> = {};
+    const entries = Object.entries(node);
+
+    for (const [key, value] of entries) {
+      if (Array.isArray(value)) {
+        result[key] = value.map(processNode);
+      } else if (typeof value === 'object' && value !== null) {
+        result[key] = processNode(value);
+      } else {
+        result[key] = value;
+      }
+    }
+
+    return result;
+  };
+
+  return processNode(input.rule) as RulesLogic<ExtendedOperations>;
+}
+
+export function extractIdsFromRules(input: RulesLogic<ExtendedOperations> | AnnotatedRule): RuleIdentifier[] {
+  const identifiers: RuleIdentifier[] = [];
+
+  const collectIds = (node: unknown, path: number[] = []) => {
+    if (!node || typeof node !== 'object') {
+      return;
+    }
+
+    if (isAnnotatedRule(node)) {
+      if (node.id) {
+        identifiers.push({ id: node.id, path: [...path] });
+      }
+
+      collectIds(node.rule, path);
+
+      return;
+    }
+
+    if (Array.isArray(node)) {
+      node.forEach((item, index) => {
+        collectIds(item, [...path, index]);
+      });
+
+      return;
+    }
+
+    const entries = Object.entries(node);
+
+    for (const [key, value] of entries) {
+      if (key === 'and' || key === 'or') {
+        if (Array.isArray(value)) {
+          value.forEach((item, index) => {
+            collectIds(item, [...path, index]);
+          });
+        }
+      } else if (typeof value === 'object' && value !== null) {
+        collectIds(value, path);
+      }
+    }
+  };
+
+  collectIds(input);
+
+  return identifiers;
 }
