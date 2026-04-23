@@ -199,7 +199,7 @@ export type CreateWorkflowDto$Outbound = {
     | CustomStepUpsertDto$Outbound
     | HttpRequestStepUpsertDto$Outbound
   >;
-  __source: string;
+  __source?: string | undefined;
   preferences?: PreferencesRequestDto$Outbound | undefined;
   severity?: string | undefined;
 };
@@ -232,7 +232,7 @@ export const CreateWorkflowDto$outboundSchema: z.ZodType<
       HttpRequestStepUpsertDto$outboundSchema,
     ]),
   ),
-  source: WorkflowCreationSourceEnum$outboundSchema.default("editor"),
+  source: WorkflowCreationSourceEnum$outboundSchema.optional(),
   preferences: PreferencesRequestDto$outboundSchema.optional(),
   severity: SeverityLevelEnum$outboundSchema.optional(),
 }).transform((v) => {

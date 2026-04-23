@@ -33,7 +33,7 @@ export type CreateLayoutDto$Outbound = {
   layoutId: string;
   name: string;
   isTranslationEnabled: boolean;
-  __source: string;
+  __source?: string | undefined;
 };
 
 /** @internal */
@@ -45,7 +45,7 @@ export const CreateLayoutDto$outboundSchema: z.ZodType<
   layoutId: z.string(),
   name: z.string(),
   isTranslationEnabled: z.boolean().default(false),
-  source: LayoutCreationSourceEnum$outboundSchema.default("dashboard"),
+  source: LayoutCreationSourceEnum$outboundSchema.optional(),
 }).transform((v) => {
   return remap$(v, {
     source: "__source",

@@ -14,6 +14,8 @@ const DEFAULT_MOCHA_REPORTER = process.env.CI ? 'dot' : 'spec';
 const MOCHA_REPORTER = process.env.NOVU_V2_MOCHA_REPORTER || DEFAULT_MOCHA_REPORTER;
 
 const MOCHA_ARGS = [
+  '--config',
+  '.mocharc.e2e.json',
   '--timeout',
   '30000',
   '--retries',
@@ -23,11 +25,7 @@ const MOCHA_ARGS = [
   MOCHA_REPORTER,
   '--grep',
   NOVU_V2_TAG,
-  '--require',
-  './swc-register.js',
   '--exit',
-  '--file',
-  'e2e/setup.ts',
 ];
 
 function toPosixPath(filePath) {
@@ -152,7 +150,10 @@ function collectWeightedFiles() {
 }
 
 function isLighterShard(candidate, current) {
-  return candidate.weight < current.weight || (candidate.weight === current.weight && candidate.files.length < current.files.length);
+  return (
+    candidate.weight < current.weight ||
+    (candidate.weight === current.weight && candidate.files.length < current.files.length)
+  );
 }
 
 function pickLightestShard(shards) {
@@ -187,7 +188,9 @@ function getShard(weightedFiles, shardIndex, totalShards) {
 }
 
 function printShardSummary(shardIndex, totalShards, shard) {
-  console.log(`Running Novu V2 E2E shard ${shardIndex}/${totalShards} with ${shard.files.length} files (weight ${shard.weight}).`);
+  console.log(
+    `Running Novu V2 E2E shard ${shardIndex}/${totalShards} with ${shard.files.length} files (weight ${shard.weight}).`
+  );
 }
 
 function runMocha(filePaths) {

@@ -1,4 +1,4 @@
-import { CallHandler, Injectable, NestInterceptor } from '@nestjs/common';
+import { CallHandler, ExecutionContext, Injectable, NestInterceptor } from '@nestjs/common';
 import { instanceToPlain } from 'class-transformer';
 import { isArray, isObject } from 'lodash';
 import { Observable } from 'rxjs';
@@ -10,8 +10,8 @@ export interface Response<T> {
 
 @Injectable()
 export class ResponseInterceptor<T> implements NestInterceptor<T, Response<T>> {
-  intercept(context, next: CallHandler): Observable<Response<T>> {
-    if (context.getType() === 'graphql') return next.handle();
+  intercept(context: ExecutionContext, next: CallHandler): Observable<Response<T>> {
+    if ((context.getType() as string) === 'graphql') return next.handle();
 
     return next.handle().pipe(
       map((data) => {

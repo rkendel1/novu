@@ -8,13 +8,14 @@ import {
   HttpStatus,
   NotFoundException,
   Param,
+  ParseEnumPipe,
   Patch,
   Post,
   Put,
   Query,
   Res,
 } from '@nestjs/common';
-import { ApiExcludeEndpoint, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
+import { ApiExcludeEndpoint, ApiOperation, ApiParam, ApiQuery, ApiTags } from '@nestjs/swagger';
 import {
   CreateOrUpdateSubscriberCommand,
   CreateOrUpdateSubscriberUseCase,
@@ -753,13 +754,18 @@ export class SubscribersV1Controller {
     description: `Update in-app (inbox) notification's action status by its unique key identifier **messageId** and type field **type**. 
       **type** field can be **primary** or **secondary**`,
   })
+  @ApiParam({
+    name: 'type',
+    description: 'Action button type: primary or secondary',
+    enum: [ButtonTypeEnum.PRIMARY, ButtonTypeEnum.SECONDARY],
+  })
   @ApiResponse(MessageResponseDto, 201)
   @SdkGroupName('Subscribers.Messages')
   @SdkMethodName('updateAsSeen')
   async markActionAsSeen(
     @UserSession() user: UserSessionData,
     @Param('messageId') messageId: string,
-    @Param('type') type: ButtonTypeEnum,
+    @Param('type', new ParseEnumPipe(ButtonTypeEnum)) type: string,
     @Body() body: MarkMessageActionAsSeenDto,
     @Param('subscriberId') subscriberId: string
   ): Promise<MessageResponseDto> {
@@ -769,7 +775,7 @@ export class SubscribersV1Controller {
         environmentId: user.environmentId,
         subscriberId,
         messageId,
-        type,
+        type: type as ButtonTypeEnum,
         payload: body.payload,
         status: body.status,
       })

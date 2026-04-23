@@ -1,16 +1,17 @@
-import { BadRequestException, forwardRef, Inject, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { PinoLogger } from '@novu/application-generic';
 import { ChangeRepository } from '@novu/dal';
 import { ChangeEntityTypeEnum } from '@novu/shared';
 import { ApplyChange, ApplyChangeCommand } from '../apply-change';
 import { PromoteTypeChangeCommand } from '../promote-type-change.command';
+import { ITranslationChangeService } from '../shared';
 
 @Injectable()
-export class PromoteTranslationChange {
+export class PromoteTranslationChange implements ITranslationChangeService {
   constructor(
     private moduleRef: ModuleRef,
-    @Inject(forwardRef(() => ApplyChange)) private applyChange: ApplyChange,
+    private applyChange: ApplyChange,
     private changeRepository: ChangeRepository,
     private logger: PinoLogger
   ) {
