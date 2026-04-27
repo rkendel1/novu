@@ -1,5 +1,5 @@
 import { expect } from 'chai';
-import { isSubscriberError, SUBSCRIBER_ERROR_PATTERNS, serializePushProviderError } from './send-message-push.usecase';
+import { isSubscriberError, SUBSCRIBER_ERROR_PATTERNS, serializePushProviderError, applySubscriberWebhookUrl } from './send-message-push.usecase';
 
 describe('isSubscriberError', () => {
   for (const pattern of SUBSCRIBER_ERROR_PATTERNS) {
@@ -41,5 +41,69 @@ describe('serializePushProviderError', () => {
 
     expect(parsed.message).to.equal('boom');
     expect(parsed.name).to.equal('Error');
+  });
+});
+
+/**
+ * Tests for the subscriber webhookUrl injection priority logic.
+ *
+ * The actual injection happens inside SendMessagePush.sendMessage() (private method),
+ * but the priority logic is a simple pattern:
+ *   subscriberWebhookUrl && !combinedOverrides.webhookUrl
+ *     ? { ...combinedOverrides, webhookUrl: subscriberWebhookUrl }
+ *     : combinedOverrides
+ *
+ * We test this logic directly to validate the three-tier priority:
+ *   1. Trigger override (in combinedOverrides.webhookUrl) — highest
+ *   2. Subscriber credential (subscriberWebhookUrl) — middle
+ *   3. Integration config (not tested here, handled by provider) — lowest
+ */
+describe('webhookUrl priority injection logic', () => {
+
+  it('should use trigger override when both trigger and subscriber webhookUrls are present', () => {
+    const combinedOverrides = { webhookUrl: 'https://trigger.example.com' };
+    const result = applySubscriberWebhookUrl(combinedOverrides, 'https://subscriber.example.com');
+
+    expect(result.webhookUrl).to.equal('https://trigger.example.com');
+  });
+
+  it('should use subscriber webhookUrl when trigger override is absent', () => {
+    const combinedOverrides = { someOtherField: 'value' };
+    const result = applySubscriberWebhookUrl(combinedOverrides, 'https://subscriber.example.com');
+
+    expect(result.webhookUrl).to.equal('https://subscriber.example.com');
+  });
+
+  it('should not inject webhookUrl when both are absent', () => {
+    const combinedOverrides = { someOtherField: 'value' };
+    const result = applySubscriberWebhookUrl(combinedOverrides, undefined);
+
+    expect(result).to.not.have.property('webhookUrl');
+    expect(result).to.deep.equal({ someOtherField: 'value' });
+  });
+
+  it('should use trigger override when subscriber webhookUrl is undefined', () => {
+    const combinedOverrides = { webhookUrl: 'https://trigger.example.com' };
+    const result = applySubscriberWebhookUrl(combinedOverrides, undefined);
+
+    expect(result.webhookUrl).to.equal('https://trigger.example.com');
+  });
+
+  it('should not inject empty string subscriber webhookUrl', () => {
+    const combinedOverrides = { someOtherField: 'value' };
+    const result = applySubscriberWebhookUrl(combinedOverrides, '');
+
+    expect(result).to.not.have.property('webhookUrl');
+  });
+
+  it('should preserve other fields in combinedOverrides when injecting subscriber webhookUrl', () => {
+    const combinedOverrides = { hmacSecretKey: 'secret', otherData: 123 };
+    const result = applySubscriberWebhookUrl(combinedOverrides, 'https://subscriber.example.com');
+
+    expect(result).to.deep.equal({
+      hmacSecretKey: 'secret',
+      otherData: 123,
+      webhookUrl: 'https://subscriber.example.com',
+    });
   });
 });

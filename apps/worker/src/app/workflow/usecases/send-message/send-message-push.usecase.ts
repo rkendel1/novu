@@ -88,6 +88,15 @@ export function serializePushProviderError(error: unknown): string {
   return JSON.stringify({ message: String(error ?? '') });
 }
 
+export function applySubscriberWebhookUrl(
+  combinedOverrides: Record<string, unknown>,
+  subscriberWebhookUrl?: string
+): Record<string, unknown> {
+  return subscriberWebhookUrl && !combinedOverrides.webhookUrl
+    ? { ...combinedOverrides, webhookUrl: subscriberWebhookUrl }
+    : combinedOverrides;
+}
+
 interface IPushProviderOverride {
   providerId: PushProviderIdEnum;
   overrides: Record<string, unknown>;
@@ -299,7 +308,8 @@ export class SendMessagePush extends SendMessageBase {
           title,
           content,
           overrides,
-          stepData
+          stepData,
+          channel.credentials?.webhookUrl
         );
 
         if (result.success) {
@@ -344,7 +354,8 @@ export class SendMessagePush extends SendMessageBase {
           title,
           content,
           overrides,
-          stepData
+          stepData,
+          channel.credentials?.webhookUrl
         );
 
         this.messageRepository.update(
@@ -594,7 +605,8 @@ export class SendMessagePush extends SendMessageBase {
     title: string,
     content: string,
     overrides: object,
-    step: IPushOptions['step']
+    step: IPushOptions['step'],
+    subscriberWebhookUrl?: string
   ): Promise<{ success: false; error: Error } | { success: true; error: undefined }> {
     try {
       Logger.log(
@@ -611,6 +623,17 @@ export class SendMessagePush extends SendMessageBase {
         LOG_CONTEXT
       );
 
+      const combinedOverrides = this.combineOverrides(
+        command.bridgeData,
+        command.overrides,
+        command.step.stepId,
+        integration.providerId
+      );
+
+      // Inject subscriber-level webhookUrl as a middle-priority default.
+      // Priority: trigger override (in combinedOverrides) > subscriber credential > integration config (in provider).
+      const bridgeProviderData = applySubscriberWebhookUrl(combinedOverrides, subscriberWebhookUrl);
+
       const result = await pushHandler.send({
         target: [deviceToken],
         title: (bridgeOutputs as PushOutput)?.subject || title,
@@ -620,12 +643,7 @@ export class SendMessagePush extends SendMessageBase {
         overrides,
         subscriber,
         step,
-        bridgeProviderData: this.combineOverrides(
-          command.bridgeData,
-          command.overrides,
-          command.step.stepId,
-          integration.providerId
-        ),
+        bridgeProviderData,
       });
 
       await this.createExecutionDetails.execute(
