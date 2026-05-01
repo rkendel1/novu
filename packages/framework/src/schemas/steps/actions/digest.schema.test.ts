@@ -35,5 +35,22 @@ describe('digest schema', () => {
         cron: '0 0-23/1 * * *',
       });
     });
+
+    it('should validate none digest', async () => {
+      const schema = digestActionSchemas.output;
+
+      const data = {
+        type: 'none',
+        digestKey: 'groupId',
+      };
+
+      const result = await validateData(schema, data);
+
+      expect(result.success).toBe(true);
+      expect(result.success && result.data).toEqual({
+        type: 'none',
+        digestKey: 'groupId',
+      });
+    });
   });
 });
