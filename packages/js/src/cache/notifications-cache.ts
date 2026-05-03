@@ -17,7 +17,7 @@ import type {
 } from '../notifications';
 import type { InboxNotification, NotificationFilter, TagsFilter } from '../types';
 import { createNotification } from '../ui/internal/createNotification';
-import { areDataEqual, areTagsEqual, isSameFilter } from '../utils/notification-utils';
+import { areDataEqual, areTagsEqual, checkNotificationMatchesFilter, isSameFilter } from '../utils/notification-utils';
 import { InMemoryCache } from './in-memory-cache';
 import type { Cache } from './types';
 
@@ -84,6 +84,16 @@ const getFilter = (key: string): NotificationFilter => {
   return JSON.parse(key);
 };
 
+const getNotificationTimestamp = (notification: Notification): number => {
+  const timestamp = new Date(notification.createdAt).getTime();
+
+  return Number.isNaN(timestamp) ? 0 : timestamp;
+};
+
+const sortNotifications = (notifications: Notification[]): Notification[] => {
+  return [...notifications].sort((left, right) => getNotificationTimestamp(right) - getNotificationTimestamp(left));
+};
+
 // these events should update the notification in the cache
 const updateEvents: NotificationEvents[] = [
   'notification.read.pending',
@@ -146,15 +156,52 @@ export class NotificationsCache {
     this.#cache = new InMemoryCache();
   }
 
+  private isFirstPageCacheKey(args: ListNotificationsArgs): boolean {
+    const { after, offset } = args;
+
+    return after === undefined && (offset === undefined || offset === 0);
+  }
+
   private updateNotification = (key: string, data: Notification): boolean => {
     const notificationsResponse = this.#cache.get(key);
     if (!notificationsResponse) {
       return false;
     }
 
+    const parsedFilter = getFilter(key) as ListNotificationsArgs;
     const index = notificationsResponse.notifications.findIndex((el) => el.id === data.id);
+
+    // A state transition can make an existing item stop matching the cached filter
+    // (for example, an unread-only list after marking the notification as read).
+    // In that case we remove it from that filtered cache instead of keeping stale data around.
+    if (index !== -1 && !checkNotificationMatchesFilter(data, parsedFilter)) {
+      const updatedNotifications = notificationsResponse.notifications.filter((notification) => notification.id !== data.id);
+
+      this.#cache.set(key, { ...notificationsResponse, notifications: updatedNotifications });
+
+      return true;
+    }
+
     if (index === -1) {
-      return false;
+      if (!checkNotificationMatchesFilter(data, parsedFilter) || !this.isFirstPageCacheKey(parsedFilter)) {
+        return false;
+      }
+
+      // When a notification starts matching again (for example, read -> unread),
+      // we restore it into the first cached page for that filter so badge/list state
+      // can recover without waiting for a manual refetch.
+      const notifications = sortNotifications([data, ...notificationsResponse.notifications]);
+      const { limit } = parsedFilter;
+      const boundedNotifications = typeof limit === 'number' ? notifications.slice(0, limit) : notifications;
+      const isBounded = typeof limit === 'number' && notifications.length > limit;
+
+      this.#cache.set(key, {
+        ...notificationsResponse,
+        hasMore: notificationsResponse.hasMore || isBounded,
+        notifications: boundedNotifications,
+      });
+
+      return true;
     }
 
     const updatedNotifications = [...notificationsResponse.notifications];
@@ -186,6 +233,14 @@ export class NotificationsCache {
 
     return true;
   };
+
+  private getCacheKeysForFilter(filter: NotificationFilter): string[] {
+    return this.#cache.keys().filter((key) => {
+      const parsedFilter = getFilter(key);
+
+      return isSameFilter(parsedFilter, filter);
+    });
+  }
 
   private handleNotificationEvent =
     ({ remove }: { remove: boolean } = { remove: false }) =>
@@ -251,28 +306,38 @@ export class NotificationsCache {
     };
 
   private getAggregated(filter: NotificationFilter): ListNotificationsResponse {
-    const cacheKeys = this.#cache.keys().filter((key) => {
-      const parsedFilter = getFilter(key);
+    const cacheKeys = this.getCacheKeysForFilter(filter);
+    const notificationsById = new Map<string, Notification>();
+    let hasMore = false;
+    let aggregatedFilter: NotificationFilter = filter;
 
-      return isSameFilter(parsedFilter, filter);
-    });
+    for (const key of cacheKeys) {
+      const cachedResponse = this.#cache.get(key);
+      if (!cachedResponse) {
+        continue;
+      }
 
-    return cacheKeys
-      .map((key) => this.#cache.get(key))
-      .reduce<ListNotificationsResponse>(
-        (acc, el) => {
-          if (!el) {
-            return acc;
-          }
+      // InMemoryCache keys are Map-backed, so this intentionally follows insertion order.
+      // Letting the latest cached page win allows hasMore to settle back to false after
+      // the terminal page is cached, instead of being stuck true forever.
+      hasMore = cachedResponse.hasMore;
+      aggregatedFilter = cachedResponse.filter;
 
-          return {
-            hasMore: el.hasMore,
-            filter: el.filter,
-            notifications: [...acc.notifications, ...el.notifications],
-          };
-        },
-        { hasMore: false, filter: {}, notifications: [] }
-      );
+      // getAll() merges every cached page for the same logical filter (different limits/offsets/afters).
+      // We dedupe by notification id here so callers do not see the same notification multiple times
+      // when overlapping pages or repeated realtime inserts populate more than one cache entry.
+      for (const notification of cachedResponse.notifications) {
+        if (!notificationsById.has(notification.id)) {
+          notificationsById.set(notification.id, notification);
+        }
+      }
+    }
+
+    return {
+      hasMore,
+      filter: aggregatedFilter,
+      notifications: Array.from(notificationsById.values()),
+    };
   }
 
   get(args: ListNotificationsArgs): ListNotificationsResponse | undefined {
@@ -301,9 +366,34 @@ export class NotificationsCache {
       inboxService: this.#inboxService,
     });
 
+    // Realtime delivery can race with an already cached first page.
+    // We drop older copies across every cached page for the same filter before prepending
+    // into the first page, otherwise getAll() can still surface duplicates from sibling pages.
+    const dedupedNotifications = cachedData.notifications.filter(
+      (cachedNotification) => cachedNotification.id !== notificationInstance.id
+    );
+    const filter = getFilter(cacheKey);
+    const cacheKeysForFilter = this.getCacheKeysForFilter(filter);
+
+    for (const key of cacheKeysForFilter) {
+      if (key === cacheKey) {
+        continue;
+      }
+
+      const value = this.#cache.get(key);
+      if (!value) {
+        continue;
+      }
+
+      const notifications = value.notifications.filter((cachedNotification) => cachedNotification.id !== notificationInstance.id);
+      if (notifications.length !== value.notifications.length) {
+        this.#cache.set(key, { ...value, notifications });
+      }
+    }
+
     this.update(args, {
       ...cachedData,
-      notifications: [notificationInstance, ...cachedData.notifications],
+      notifications: [notificationInstance, ...dedupedNotifications],
     });
   }
 
@@ -364,11 +454,8 @@ export class NotificationsCache {
   }
 
   clear(filter: NotificationFilter): void {
-    const keys = this.#cache.keys();
-    keys.forEach((key) => {
-      if (isSameFilter(getFilter(key), filter)) {
-        this.#cache.remove(key);
-      }
+    this.getCacheKeysForFilter(filter).forEach((key) => {
+      this.#cache.remove(key);
     });
   }
 
